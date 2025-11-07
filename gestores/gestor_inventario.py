@@ -1,8 +1,8 @@
+import sqlite3
+from sqlite3 import Error
 from modelos.producto import Producto
 from modelos.usuario import Usuario
-from algoritmos.busqueda import busqueda_hashing, construir_tabla_hash
-
-
+from database.conexion import crear_conexion
 from utilidades.validaciones import (
     es_texto_valido, 
     es_numero_positivo, 
@@ -11,144 +11,197 @@ from utilidades.validaciones import (
 from utilidades.constantes import ROL_ADMIN, UMBRAL_STOCK_BAJO
 
 class GestorInventario:
-
     def __init__(self):
-        self.productos = []
-        # Este diccionario actuará como nuestra tabla hash.
-        # Llave: sku, Valor: objeto Producto
-        self.productos_hash_sku = {}
-        
-        # Añadimos datos de ejemplo para probar
-        self._inicializar_datos_ejemplo()
+        pass
 
-    def _inicializar_datos_ejemplo(self):
-        """Método privado para cargar productos de demostración."""
-        # Creamos un 'Admin' falso solo para poder llamar a las funciones
-        admin_demo = Usuario("admin_demo", "pass", ROL_ADMIN)
-        
-        self.agregar_producto(
-            sku="G-001", nombre="Gorra NY Yankees Azul",
-            precio_compra=120, precio_venta=250, stock=30,
-            actor_actual=admin_demo
-        )
-        self.agregar_producto(
-            sku="G-002", nombre="Gorra LA Dodgers Negra",
-            precio_compra=110, precio_venta=240, stock=8, # Stock bajo
-            actor_actual=admin_demo
-        )
-        self.agregar_producto(
-            sku="G-003", nombre="Gorra Bulls Roja/Negra",
-            precio_compra=130, precio_venta=275, stock=15,
-            actor_actual=admin_demo
-        )
-        print("Gestor de Inventario inicializado con 3 productos de ejemplo.")
-
-    def _reconstruir_hash_sku(self):
-        """
-        Actualiza la tabla hash. Debe llamarse cada vez que
-        'self.productos' cambia (al agregar o eliminar).
-        """
-        print("Reconstruyendo tabla hash de SKUs...")
-        self.productos_hash_sku = construir_tabla_hash(
-            self.productos, 
-            clave_hash=lambda p: p.sku
+    def _crear_objeto_producto(self, fila: tuple) -> Producto:
+        (id_producto, sku, nombre, desc, p_compra, p_venta, stock) = fila
+        return Producto(
+            id_producto=id_producto,
+            sku=sku,
+            nombre=nombre,
+            descripcion=desc,
+            precio_compra=p_compra,
+            precio_venta=p_venta,
+            stock=stock
         )
 
     def consultar_producto_por_sku(self, sku: str) -> Producto | None:
-        """
-        Busca un producto por su SKU usando la tabla hash (O(1)).
-        """
-
-        return busqueda_hashing(self.productos_hash_sku, sku)
+        sql = "SELECT * FROM Productos WHERE sku = ?"
+        conn = crear_conexion()
+        
+        if not conn:
+            return None
+            
+        try:
+            cursor = conn.cursor()
+            cursor.execute(sql, (sku,))
+            fila = cursor.fetchone()
+            
+            if fila:
+                return self._crear_objeto_producto(fila)
+            else:
+                return None
+        except Error as e:
+            print(f"Error de SQL al consultar por SKU: {e}")
+            return None
+        finally:
+            if conn:
+                conn.close()
 
     def agregar_producto(self, sku: str, nombre: str, precio_compra: float, 
-                         precio_venta: float, stock: int, actor_actual: Usuario) -> tuple[bool, str]:
-        """
-        Agrega un nuevo producto al inventario.
-        """
+                         precio_venta: float, stock: int, actor_actual: Usuario, 
+                         descripcion: str = "") -> tuple[bool, str]:
         
-        # 1. Verificación de Permisos
         if actor_actual.rol != ROL_ADMIN:
             return (False, "Permiso denegado: Solo los Administradores pueden agregar productos.")
 
-        # 2. Validación de Datos (Usando 'utils/validaciones')
         if not es_texto_valido(sku, longitud_min=3):
             return (False, "Error: El SKU debe tener al menos 3 caracteres.")
-        if not es_texto_valido(nombre, longitud_min=5):
-            return (False, "Error: El Nombre debe tener al menos 5 caracteres.")
-        if not es_numero_positivo(precio_compra) or not es_numero_positivo(precio_venta):
-            return (False, "Error: Los precios deben ser números positivos.")
-        if not es_numero_no_negativo(stock):
-            return (False, "Error: El stock debe ser un número (0 o más).")
-            
-        # 3. Verificar duplicados (Usando Hashing)
+
+
         if self.consultar_producto_por_sku(sku):
             return (False, f"Error: El SKU '{sku}' ya existe.")
             
-        # 4. Creación del Modelo
+        sql = """
+        INSERT INTO Productos (sku, nombre, descripcion, precio_compra, precio_venta, stock)
+        VALUES (?, ?, ?, ?, ?, ?)
+        """
+        conn = crear_conexion()
+        if not conn:
+            return (False, "Error: No se pudo conectar a la BD.")
+            
         try:
-            nuevo_producto = Producto(
-                sku=sku,
-                nombre=nombre,
-                precio_compra=float(precio_compra),
-                precio_venta=float(precio_venta),
-                stock=int(stock)
-            )
+            cursor = conn.cursor()
+            cursor.execute(sql, (
+                sku, nombre, descripcion, 
+                float(precio_compra), float(precio_venta), int(stock)
+            ))
+            conn.commit()
+            return (True, f"Éxito: Producto '{nombre}' agregado a la BD.")
             
-            # 5. Guardar en nuestra "base de datos" en memoria
-            self.productos.append(nuevo_producto)
+        except Error as e:
+            if "UNIQUE" in str(e):
+                return (False, f"Error: El SKU '{sku}' ya existe (BD).")
+            return (False, f"Error de SQL al agregar producto: {e}")
+        finally:
+            if conn:
+                conn.close()
+
+    def _actualizar_stock_con_cursor(self, cursor, sku: str, cantidad_cambio: int) -> bool:
+        sql = """
+        UPDATE Productos 
+        SET stock = stock + ? 
+        WHERE sku = ? AND stock + ? >= 0
+        """
+        try:
+            # Pasamos cantidad_cambio dos veces
+            cursor.execute(sql, (cantidad_cambio, sku, cantidad_cambio))
             
-            # 6. Actualizar la tabla hash
-            self._reconstruir_hash_sku()
-            
-            return (True, f"Éxito: Producto '{nombre}' agregado.")
-            
-        except Exception as e:
-            return (False, f"Error inesperado al agregar producto: {e}")
+            if cursor.rowcount > 0:
+                return True
+            else:
+                # Esto significa SKU no encontrado o stock quedaría negativo
+                return False
+        except Error as e:
+            print(f"Error de SQL (cursor) al actualizar stock: {e}")
+            return False
 
     def actualizar_stock_producto(self, sku: str, cantidad_cambio: int) -> bool:
-        """
-        Actualiza el stock de un producto.
-        Esta función será llamada por 'gestor_ventas' y 'gestor_compras'.
-        
-        Args:
-            sku (str): El SKU del producto a modificar.
-            cantidad_cambio (int): Número positivo (compra) o negativo (venta).
-        """
-        producto = self.consultar_producto_por_sku(sku)
-        
-        if not producto:
-            print(f"Error interno: Se intentó actualizar stock de SKU {sku} no existente.")
+        conn = crear_conexion()
+        if not conn:
             return False
             
-        nuevo_stock = producto.stock + cantidad_cambio
-        
-        if nuevo_stock < 0:
-            print(f"Error: La operación resultaría en stock negativo para {sku}.")
-            return False
+        try:
+            cursor = conn.cursor()
+            # Llama al método interno
+            exito = self._actualizar_stock_con_cursor(cursor, sku, cantidad_cambio)
             
-        # Actualizamos el stock en el objeto
-        producto.stock = nuevo_stock
-        print(f"Stock actualizado para {sku}: {producto.stock}")
-        return True
+            if exito:
+                conn.commit()
+                print(f"Stock actualizado para {sku}. Cambio: {cantidad_cambio}")
+                return True
+            else:
+                conn.rollback()
+                print(f"Error al actualizar stock: SKU {sku} no encontrado o stock insuficiente.")
+                return False
+                
+        except Error as e:
+            print(f"Error de SQL al actualizar stock (transacción): {e}")
+            conn.rollback()
+            return False
+        finally:
+            if conn:
+                conn.close()
 
-    def obtener_todos_los_productos(self) -> list:
-        """
-        Devuelve la lista completa de productos.
-        La UI usará esta lista para mostrar y ordenar.
-        """
-        return self.productos
-
-    def obtener_productos_bajo_stock(self) -> list:
-        """
-        Devuelve una lista de productos que están por debajo
-        del umbral de stock bajo.
-        """
-        # (Esto también podría usar 'algoritmos/busquedas' si fuera más complejo)
-        productos_bajos = []
-        for producto in self.productos:
-            # El modelo 'Producto' ya tiene esta lógica
-            if producto.esta_bajo_stock(): 
-                productos_bajos.append(producto)
+    def obtener_todos_los_productos(self) -> list[Producto]:
+        lista_productos = []
+        sql = "SELECT * FROM Productos"
+        conn = crear_conexion()
         
-        return productos_bajos
+        if not conn:
+            return lista_productos # Devuelve lista vacía
+            
+        try:
+            cursor = conn.cursor()
+            cursor.execute(sql)
+            filas = cursor.fetchall()
+            
+            for fila in filas:
+                lista_productos.append(self._crear_objeto_producto(fila))
+                
+        except Error as e:
+            print(f"Error de SQL al obtener todos los productos: {e}")
+        finally:
+            if conn:
+                conn.close()
+                
+        return lista_productos
+
+    def obtener_productos_bajo_stock(self) -> list[Producto]:
+        lista_productos = []
+        sql = "SELECT * FROM Productos WHERE stock < ?"
+        conn = crear_conexion()
+        
+        if not conn:
+            return lista_productos
+            
+        try:
+            cursor = conn.cursor()
+            cursor.execute(sql, (UMBRAL_STOCK_BAJO,))
+            filas = cursor.fetchall()
+            
+            for fila in filas:
+                lista_productos.append(self._crear_objeto_producto(fila))
+                
+        except Error as e:
+            print(f"Error de SQL al obtener productos con bajo stock: {e}")
+        finally:
+            if conn:
+                conn.close()
+                
+        return lista_productos
+    
+    def consultar_productos_por_nombre(self, busqueda: str) -> list[Producto]:
+        lista_productos = []
+        sql = "SELECT * FROM Productos WHERE nombre LIKE ?"
+        conn = crear_conexion()
+        
+        if not conn:
+            return lista_productos
+            
+        try:
+            cursor = conn.cursor()
+            cursor.execute(sql, (f"%{busqueda}%",))
+            filas = cursor.fetchall()
+            
+            for fila in filas:
+                lista_productos.append(self._crear_objeto_producto(fila))
+                
+        except Error as e:
+            print(f"Error de SQL al consultar por nombre: {e}")
+        finally:
+            if conn:
+                conn.close()
+                
+        return lista_productos

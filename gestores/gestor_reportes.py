@@ -1,28 +1,35 @@
+import sqlite3
+from sqlite3 import Error
 from .gestor_ventas import GestorVentas
 from .gestor_compras import GestorCompras
+from database.conexion import crear_conexion
 from utilidades.helpers import formatear_moneda
 
 class GestorReportes:
+    """
+    Se encarga de analizar los historiales de ventas y compras
+    para generar reportes simples.
+    """
 
     def __init__(self, gestor_ventas: GestorVentas, gestor_compras: GestorCompras):
-        """
-        Inicializa el gestor con acceso a los historiales.
-        """
         self.gestor_ventas = gestor_ventas
         self.gestor_compras = gestor_compras
 
     def generar_reporte_ventas_simple(self) -> tuple[int, float, str]:
-        # Obtenemos el historial de ventas
+        """
+        Calcula el número total de ventas y el ingreso total.
+        """
+        # 1. Obtenemos la lista de diccionarios de ventas
         historial_ventas = self.gestor_ventas.obtener_todas_las_ventas()
         
         total_ventas = len(historial_ventas)
         ingreso_total = 0.0
         
-        # --- Aplicación de Iteración (Proyecto 2) ---
+        # --- ¡AQUÍ ESTÁ LA CORRECCIÓN! ---
+        # Usamos venta['total'] (diccionario) en lugar de venta.total (objeto)
         for venta in historial_ventas:
-            ingreso_total += venta.total
+            ingreso_total += venta['total']
             
-        # Formateamos los resultados
         reporte_str = (
             f"--- Reporte de Ventas ---\n"
             f"Número total de ventas: {total_ventas}\n"
@@ -41,8 +48,10 @@ class GestorReportes:
         total_compras = len(historial_compras)
         gasto_total = 0.0
         
+        # --- ¡AQUÍ ESTÁ LA CORRECCIÓN! ---
+        # Usamos compra['total'] (diccionario)
         for compra in historial_compras:
-            gasto_total += compra.total
+            gasto_total += compra['total']
             
         reporte_str = (
             f"--- Reporte de Compras ---\n"
@@ -53,59 +62,70 @@ class GestorReportes:
         
         return total_compras, gasto_total, reporte_str
 
-    def obtener_producto_mas_vendido(self) -> tuple[str, int] | None:
+    def obtener_producto_mas_vendido(self) -> tuple[str, str, int] | None:
         """
-        Analiza todas las ventas para encontrar el producto (por SKU)
-        más vendido en unidades.
-        """
-        historial_ventas = self.gestor_ventas.obtener_todas_las_ventas()
-        conteo_productos = {} # Usamos un diccionario (Hash) para contar
-
-        # Iteramos por cada venta
-        for venta in historial_ventas:
-            # Iteramos por cada detalle (producto, cantidad) en esa venta
-            for producto, cantidad in venta.detalles:
-                sku = producto.sku
-                # .get(sku, 0) obtiene el valor actual o 0 si no existe
-                conteo_productos[sku] = conteo_productos.get(sku, 0) + cantidad
+        Busca el producto más vendido consultando la BD directamente.
+        Esto es mucho más eficiente y corrige el bug anterior.
         
-        if not conteo_productos:
-            return None # No se ha vendido nada
+        Devuelve: (SKU, Nombre, Cantidad Vendida)
+        """
+        # Este SQL agrupa por producto, suma las cantidades y ordena
+        sql = """
+        SELECT
+            P.sku,
+            P.nombre,
+            SUM(VD.cantidad) AS TotalVendido
+        FROM
+            VentasDetalle AS VD
+        JOIN
+            Productos AS P ON VD.id_producto = P.id_producto
+        GROUP BY
+            P.id_producto
+        ORDER BY
+            TotalVendido DESC
+        LIMIT 1;
+        """
+        
+        conn = crear_conexion()
+        if not conn:
+            print("Error: No se pudo conectar a la BD para reporte.")
+            return None
             
-        # Encontramos la clave (sku) con el valor (cantidad) más alto
-        sku_mas_vendido = max(
-            conteo_productos, 
-            key=lambda sku: conteo_productos[sku]
-        )
-        cantidad_vendida = conteo_productos[sku_mas_vendido]
-        
-        return (sku_mas_vendido, cantidad_vendida)
+        try:
+            conn.row_factory = sqlite3.Row # Para acceder por nombre
+            cursor = conn.cursor()
+            cursor.execute(sql)
+            
+            # fetchone() trae el primer resultado (el más vendido)
+            fila = cursor.fetchone() 
+            
+            if fila:
+                # Devolvemos (sku, nombre, cantidad)
+                return (fila["sku"], fila["nombre"], fila["TotalVendido"])
+            else:
+                return None # No se ha vendido nada
+                
+        except Error as e:
+            print(f"Error de SQL al obtener producto más vendido: {e}")
+            return None
+        finally:
+            if conn:
+                conn.close()
 
-    
+    # --- Aplicación de *args y **kwargs (Este no cambia) ---
     def generar_reporte_personalizado(self, *args, **kwargs) -> str:
-        """
-        Genera un reporte flexible usando argumentos variables.
-        (Cumple con requisito de *args y **kwargs - Proyecto 1 )
-        
-        Ejemplo de uso:
-        generar_reporte_personalizado("Ventas", "Ganancias", 
-                                     usuario="admin", fecha_inicio="2025-01-01")
-        """
         reporte = "--- Reporte Personalizado ---\n"
-        
         reporte += "Secciones solicitadas (*args):\n"
         if args:
             for seccion in args:
                 reporte += f"  - {seccion}\n"
         else:
             reporte += "  - Ninguna\n"
-            
         reporte += "\nFiltros aplicados (**kwargs):\n"
         if kwargs:
             for clave, valor in kwargs.items():
                 reporte += f"  - {clave.capitalize()}: {valor}\n"
         else:
             reporte += "  - Ninguno\n"
-            
         reporte += "-------------------------------"
         return reporte

@@ -6,8 +6,6 @@ def formatear_moneda(valor: float) -> str:
     Ej: 1200.5 -> "Q1,200.50"
     """
     try:
-        # :_> , agrega comas como separadores de miles
-        # :.2f asegura que tenga 2 decimales
         return f"Q{float(valor):,.2f}"
     except (ValueError, TypeError):
         return "Q0.00"

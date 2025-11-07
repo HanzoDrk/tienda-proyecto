@@ -1,10 +1,8 @@
 from utilidades.constantes import UMBRAL_STOCK_BAJO
 
 class Producto:
+    def __init__(self, sku, nombre, precio_compra, precio_venta, stock, descripcion="", id_producto=None): 
 
-
-    def __init__(self, sku, nombre, precio_compra, precio_venta, stock, descripcion="", id_producto=None):
-    
         self.id_producto = id_producto
         self.sku = sku
         self.nombre = nombre
